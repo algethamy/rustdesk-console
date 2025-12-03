@@ -19,6 +19,16 @@ class RustDeskConsole extends Component
     public $noteForAll = '';
     public $availablePeerIds = [];
 
+    // Search and filter properties
+    public $search = '';
+    public $filterStatus = '';
+    public $sortBy = 'id';
+    public $sortDirection = 'asc';
+    public $perPage = 10;
+    public $currentPage = 1;
+    public $totalPeers = 0;
+    public $selectedPeers = [];
+
     protected $listeners = ['refreshPeers' => 'loadPeers'];
 
     public function mount()
@@ -41,9 +51,34 @@ class RustDeskConsole extends Component
     public function loadPeers()
     {
         try {
+            // Get all peers first
             $peersData = Peer::all(['guid', 'id', 'uuid', 'pk', 'created_at', 'user', 'status', 'note', 'info']);
 
-            $this->peers = $peersData->map(function ($peer) {
+            // Apply search filter in memory
+            if ($this->search) {
+                $peersData = $peersData->filter(function($peer) {
+                    return stripos($peer->id, $this->search) !== false ||
+                           stripos($peer->note, $this->search) !== false ||
+                           stripos($peer->status, $this->search) !== false;
+                });
+            }
+
+            // Apply status filter in memory
+            if ($this->filterStatus !== '') {
+                $peersData = $peersData->filter(function($peer) {
+                    return $peer->status == $this->filterStatus;
+                });
+            }
+
+            // Apply sorting in memory
+            if ($this->sortDirection === 'asc') {
+                $peersData = $peersData->sortBy($this->sortBy);
+            } else {
+                $peersData = $peersData->sortByDesc($this->sortBy);
+            }
+
+            // Convert to array and process
+            $peersArray = $peersData->map(function ($peer) {
                 return [
                     'id' => $peer->id,
                     'note' => $peer->note,
@@ -59,9 +94,19 @@ class RustDeskConsole extends Component
                     ]
                 ];
             })->toArray();
+
+            // Calculate pagination values
+            $total = count($peersArray);
+            $offset = ($this->currentPage - 1) * $this->perPage;
+            $this->peers = array_slice($peersArray, $offset, $this->perPage);
+
+            // For pagination display, we also store total count
+            $this->totalPeers = $total;
+
         } catch (\Exception $e) {
             // Handle potential database connection errors
             $this->peers = [];
+            $this->totalPeers = 0;
         }
     }
 
@@ -175,6 +220,211 @@ class RustDeskConsole extends Component
             $this->loadPeers();
             $this->showEditNoteModal = false;
         }
+    }
+
+    // Methods for search, filter and pagination
+    public function updatingSearch()
+    {
+        $this->currentPage = 1; // Reset to first page when searching
+        $this->loadPeers();
+    }
+
+    public function updatingFilterStatus()
+    {
+        $this->currentPage = 1; // Reset to first page when filtering
+        $this->loadPeers();
+    }
+
+    public function updatingPerPage()
+    {
+        $this->currentPage = 1; // Reset to first page when changing per page
+        $this->loadPeers();
+    }
+
+    public function sortBy($field)
+    {
+        if ($this->sortBy === $field) {
+            $this->sortDirection = $this->sortDirection === 'asc' ? 'desc' : 'asc';
+        } else {
+            $this->sortBy = $field;
+            $this->sortDirection = 'asc';
+        }
+        $this->loadPeers();
+    }
+
+    public function previousPage()
+    {
+        if ($this->currentPage > 1) {
+            $this->currentPage--;
+            $this->loadPeers();
+        }
+    }
+
+    public function nextPage()
+    {
+        $lastPage = ceil($this->totalPeers / $this->perPage);
+        if ($this->currentPage < $lastPage) {
+            $this->currentPage++;
+            $this->loadPeers();
+        }
+    }
+
+    public function goToPage($page)
+    {
+        $this->currentPage = $page;
+        $this->loadPeers();
+    }
+
+    public function resetFilters()
+    {
+        $this->search = '';
+        $this->filterStatus = '';
+        $this->currentPage = 1;
+        $this->loadPeers();
+    }
+
+    // Get available statuses for filter dropdown
+    public function getAvailableStatusesProperty()
+    {
+        $statuses = collect($this->peers)->pluck('status')->unique()->values()->filter();
+        return $statuses->toArray();
+    }
+
+    // Export methods
+    public function exportToCsv()
+    {
+        $peersData = Peer::query();
+
+        // Apply search filter
+        if ($this->search) {
+            $peersData = $peersData->where(function($q) {
+                $q->where('id', 'like', '%' . $this->search . '%')
+                  ->orWhere('note', 'like', '%' . $this->search . '%')
+                  ->orWhere('status', 'like', '%' . $this->search . '%');
+            });
+        }
+
+        // Apply status filter
+        if ($this->filterStatus !== '') {
+            $peersData->where('status', $this->filterStatus);
+        }
+
+        // Apply sorting
+        $peersData = $peersData->orderBy($this->sortBy, $this->sortDirection);
+
+        $peers = $peersData->get(['id', 'note', 'status', 'created_at']);
+
+        $filename = 'peers_export_' . date('Y-m-d_H-i-s') . '.csv';
+
+        // Generate the CSV content
+        $csvContent = "ID,Note,Status,Created At\n";
+
+        foreach ($peers as $peer) {
+            $csvContent .= '"' . $peer->id . '","' . $peer->note . '","' . $peer->status . '","' . $peer->created_at . "\"\n";
+        }
+
+        // Set headers to force download
+        return response()->streamDownload(function () use ($csvContent) {
+            echo $csvContent;
+        }, $filename, [
+            'Content-Type' => 'text/csv',
+        ]);
+    }
+
+    public function exportToExcel()
+    {
+        $peersData = Peer::query();
+
+        // Apply search filter
+        if ($this->search) {
+            $peersData = $peersData->where(function($q) {
+                $q->where('id', 'like', '%' . $this->search . '%')
+                  ->orWhere('note', 'like', '%' . $this->search . '%')
+                  ->orWhere('status', 'like', '%' . $this->search . '%');
+            });
+        }
+
+        // Apply status filter
+        if ($this->filterStatus !== '') {
+            $peersData->where('status', $this->filterStatus);
+        }
+
+        // Apply sorting
+        $peersData = $peersData->orderBy($this->sortBy, $this->sortDirection);
+
+        $peers = $peersData->get(['id', 'note', 'status', 'created_at']);
+
+        $filename = 'peers_export_' . date('Y-m-d_H-i-s') . '.csv';
+
+        // Generate the CSV content
+        $csvContent = "ID,Note,Status,Created At\n";
+
+        foreach ($peers as $peer) {
+            $csvContent .= '"' . $peer->id . '","' . $peer->note . '","' . $peer->status . '","' . $peer->created_at . "\"\n";
+        }
+
+        // Set headers to force download
+        return response()->streamDownload(function () use ($csvContent) {
+            echo $csvContent;
+        }, $filename, [
+            'Content-Type' => 'text/csv',
+        ]);
+    }
+
+    // Bulk operations
+    public function bulkUpdateStatus($status)
+    {
+        if (!empty($this->selectedPeers)) {
+            $updatedCount = count($this->selectedPeers);
+            Peer::whereIn('id', $this->selectedPeers)->update(['status' => $status]);
+            $this->loadPeers(); // Refresh the data
+            $this->selectedPeers = []; // Clear selections
+
+            // Show success notification
+            session()->flash('message', $updatedCount . ' peers have been updated successfully');
+        } else {
+            session()->flash('error', 'Please select at least one peer to update');
+        }
+    }
+
+    public function bulkUpdateNote($note)
+    {
+        if (!empty($this->selectedPeers)) {
+            $updatedCount = count($this->selectedPeers);
+            Peer::whereIn('id', $this->selectedPeers)->update(['note' => $note]);
+            $this->loadPeers(); // Refresh the data
+            $this->selectedPeers = []; // Clear selections
+
+            // Show success notification
+            session()->flash('message', $updatedCount . ' peers have been updated successfully');
+        } else {
+            session()->flash('error', 'Please select at least one peer to update');
+        }
+    }
+
+    public function toggleAll()
+    {
+        if (count($this->selectedPeers) === count($this->peers)) {
+            $this->selectedPeers = [];
+        } else {
+            $this->selectedPeers = collect($this->peers)->pluck('id')->toArray();
+        }
+    }
+
+    public function togglePeer($id)
+    {
+        $index = array_search($id, $this->selectedPeers);
+        if ($index === false) {
+            $this->selectedPeers[] = $id;
+        } else {
+            unset($this->selectedPeers[$index]);
+            $this->selectedPeers = array_values($this->selectedPeers);
+        }
+    }
+
+    public function isSelected($id)
+    {
+        return in_array($id, $this->selectedPeers);
     }
 
     public function closeEditNoteModal()
